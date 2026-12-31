@@ -134,10 +134,11 @@ class FontMeasurer:
                 cur_w += tw
         return lines
 
-    def height_cm(self, text: str, max_w_cm: float, font_pt: float, line_spacing: float = 1.32, bold: bool = False) -> float:
+    def height_cm(self, text: str, max_w_cm: float, font_pt: float, line_spacing: float = 1.32, bold: bool = False, is_cjk: bool = True) -> float:
         n_lines = self.count_lines(text, max_w_cm, font_pt, bold=bold)
-        # PowerPoint line height ≈ font_pt * 0.03528 * (line_spacing * 1.15 for CJK ascent/descent box)
-        return n_lines * (font_pt * 0.0352778 * line_spacing * 1.12) + 0.16
+        # PowerPoint CJK ascent/descent box is ~1.12x em; Latin (Roboto) is ~1.03x em
+        box_factor = 1.12 if is_cjk else 1.03
+        return n_lines * (font_pt * 0.0352778 * line_spacing * box_factor) + (0.14 if is_cjk else 0.08)
 
 
 def strip_inline_markup(text: str) -> str:
@@ -675,14 +676,22 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
 
     body_font = "Noto Sans CJK TC" if is_zh else "Roboto"
     mono_font = "Noto Sans Mono"
-    base_pt = 32.0 * s
-    # Calibrate CJK optical size (~0.93x) to match Roboto visual weight in PowerPoint
-    text_pt = (base_pt * 0.93) if is_zh else base_pt
-    body_ls = 1.40 if is_zh else 1.24
-    box_ls = 1.34 if is_zh else 1.20
+    raw_bs = str(opts.get("body-size", "32pt")).strip().lower().removesuffix("pt")
+    try:
+        user_base_pt = float(raw_bs)
+    except ValueError:
+        user_base_pt = 32.0
+    base_pt = user_base_pt * s
+    # Calibrate CJK optical size (~0.93x) to match Roboto visual weight in PowerPoint;
+    # slightly scale English body (0.92x) to match Typst's tighter optical x-height on A0
+    text_pt = (base_pt * 0.93) if is_zh else (base_pt * 0.97)
+    body_ls = 1.40 if is_zh else 1.20
+    box_ls = 1.34 if is_zh else 1.16
     pad_x = 0.92 * s
-    pad_y = 0.68 * s
-    hdr_py = 0.46 * s
+    pad_y = (0.68 if is_zh else 0.60) * s
+    hdr_py = (0.46 if is_zh else 0.42) * s
+    def measure_h(text: str, max_w: float, pt: float, ls: float = 1.24, bold: bool = False) -> float:
+        return fm.height_cm(text, max_w, pt, ls, bold=bold, is_cjk=is_zh)
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp_dir = Path(tmp_str)
@@ -781,14 +790,14 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             # --- Left 2/3 Takeaways Card (unique inverted dark-primary header + accent badges + 1.05x body text) ---
             t_lbl = str(opts.get("takeaways-label") or ("核心發現 · KEY TAKEAWAYS" if is_zh else "KEY TAKEAWAYS"))
             lh_pt = 0.86 * text_pt
-            lh_text_h = fm.height_cm(t_lbl, left_w - 2 * pad_x - 0.8 * s, lh_pt, 1.15, bold=True)
+            lh_text_h = measure_h(t_lbl, left_w - 2 * pad_x - 0.8 * s, lh_pt, 1.15, bold=True)
             l_hdr_h = lh_text_h + 2 * hdr_py
 
             tk_pt = 1.05 * text_pt
-            tk_ls = 1.30 if is_zh else 1.18
+            tk_ls = 1.30 if is_zh else 1.12
             tk_text_w = left_w - 2 * pad_x - 1.60 * s
-            tk_heights = [fm.height_cm(str(p), tk_text_w, tk_pt, tk_ls) for p in takeaways]
-            left_h = l_hdr_h + pad_y + sum(tk_heights) + max(0, len(takeaways) - 1) * 0.38 * s + pad_y
+            tk_heights = [measure_h(str(p), tk_text_w, tk_pt, tk_ls) for p in takeaways]
+            left_h = l_hdr_h + pad_y + sum(tk_heights) + max(0, len(takeaways) - 1) * (0.38 if is_zh else 0.26) * s + pad_y
 
             add_brite_card(slide, margin, y_cursor, left_w, left_h, l_hdr_h, pal, s, shadow=True, hdr_fill_hex=pal["primary"])
             # Small accent dot before white header label
@@ -826,7 +835,7 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 pp = tf_p.paragraphs[0]
                 pp.line_spacing = tk_ls
                 add_rich_runs(pp, str(pt_text), body_font, tk_pt, hex_rgb(pal["ink"]))
-                py += ph + 0.38 * s
+                py += ph + (0.38 if is_zh else 0.26) * s
 
             # --- Right 1/3 Author Card (unified Brite card, larger author names, 2-tier body + 1-2 borderless QRs) ---
             rx = margin + left_w + col_sep
@@ -834,14 +843,14 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             sep_auth = "、" if is_zh else ", "
             authors_str = sep_auth.join(str(a) for a in authors_raw) if isinstance(authors_raw, list) else str(authors_raw)
             auth_pt = (1.30 if is_zh else 1.10) * text_pt
-            auth_h = fm.height_cm(authors_str, right_w - 2 * pad_x, auth_pt, 1.15, bold=True)
+            auth_h = measure_h(authors_str, right_w - 2 * pad_x, auth_pt, 1.12, bold=True)
             r_hdr_h = auth_h + 2 * hdr_py
 
             inst_raw = opts.get("institute", [])
             inst_list = inst_raw if isinstance(inst_raw, list) else ([str(inst_raw)] if inst_raw else [])
             inst_pt = 0.68 * text_pt
-            inst_ls = 1.26 if is_zh else 1.16
-            inst_h = sum(fm.height_cm(str(li), right_w - 2 * pad_x, inst_pt, inst_ls) for li in inst_list)
+            inst_ls = 1.26 if is_zh else 1.12
+            inst_h = sum(measure_h(str(li), right_w - 2 * pad_x, inst_pt, inst_ls) for li in inst_list)
 
             aqr_list = opts.get("author-qrs") or []
             if not aqr_list and opts.get("author-qr-url"):
@@ -963,15 +972,19 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             return margin + idx * (col_w + col_sep)
 
         def col_start_y(idx: int) -> float:
-            return col3_top if (n_cols == 3 and idx == 2) else col12_top
+            if n_cols == 3:
+                return col3_top if idx == 2 else col12_top
+            return max(col12_top, col3_top)
+
+        cur_y = col_start_y(0)
 
         def begin_card(x_pos: float, y_pos: float, title_txt: str, body_h: float, note_txt: str = "") -> tuple[float, float, float]:
             """Draw unified Brite card shell (header + border/shadow) and return (body_y, card_h, note_h)."""
             inner_w = col_w - 2 * pad_x
             t_pt = 0.86 * text_pt
-            th = fm.height_cm(title_txt, inner_w, t_pt, 1.15, bold=True) if title_txt else 0.0
+            th = measure_h(title_txt, inner_w, t_pt, 1.12, bold=True) if title_txt else 0.0
             hdr_h = (th + 2 * hdr_py) if title_txt else 0.0
-            note_h = (fm.height_cm(note_txt, inner_w, 0.72 * text_pt, 1.24) + 0.28 * s) if note_txt else 0.0
+            note_h = (measure_h(note_txt, inner_w, 0.72 * text_pt, 1.16) + 0.22 * s) if note_txt else 0.0
             card_h = hdr_h + pad_y + body_h + note_h + pad_y
             add_brite_card(slide, x_pos, y_pos, col_w, card_h, hdr_h, pal, s, shadow=True)
             if title_txt:
@@ -996,6 +1009,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             if btype == "colbreak":
                 if cur_y > col_bottom + 0.5 * s:
                     print(f"[PPTX WARN] Column {col_idx + 1} overflowed bottom margin by {cur_y - col_bottom:.1f} cm")
+                else:
+                    print(f"[PPTX OK] Column {col_idx + 1} clearance above footer: {col_bottom - cur_y:.1f} cm")
                 col_idx = min(col_idx + 1, n_cols - 1)
                 cur_y = col_start_y(col_idx)
                 continue
@@ -1007,12 +1022,12 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 sec_num += 1
                 num_w = 1.95 * s
                 h1_pt = 1.12 * text_pt
-                h1_ls = 1.16 if is_zh else 1.10
+                h1_ls = 1.16 if is_zh else 1.08
                 title_avail_w = col_w - num_w - 0.95 * s
-                title_text_h = fm.height_cm(blk["text"], title_avail_w, h1_pt, h1_ls, bold=True)
-                h_h = max(2.15 * s, title_text_h + 0.68 * s)
+                title_text_h = measure_h(blk["text"], title_avail_w, h1_pt, h1_ls, bold=True)
+                h_h = max((2.15 if is_zh else 1.90) * s, title_text_h + 0.58 * s)
                 if cur_y > c_top + 0.2:
-                    cur_y += 0.75 * s
+                    cur_y += (0.75 if is_zh else 0.52) * s
                 # Brite Split-Badge section bar: [1 accent cell] | [left-aligned primary title cell] (auto-grows for 1–3+ lines!)
                 add_card(slide, x, cur_y, col_w, h_h, pal["primary"], pal["ink"], 2.4 * s, shadow_cm=0.19 * s)
                 inset = 0.045 * s
@@ -1038,65 +1053,67 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 ph.alignment = PP_ALIGN.LEFT
                 ph.line_spacing = h1_ls
                 add_rich_runs(ph, blk["text"], body_font, h1_pt, hex_rgb("FFFFFF"), default_bold=True)
-                cur_y += h_h + 0.72 * s
+                cur_y += h_h + (0.72 if is_zh else 0.52) * s
 
             elif btype in ("h2", "h3"):
                 h_pt = (1.04 if btype == "h2" else 1.0) * text_pt
-                h_ls = 1.18 if is_zh else 1.12
-                h_est = fm.height_cm(blk["text"], col_w, h_pt, h_ls, bold=True)
+                h_ls = 1.18 if is_zh else 1.10
+                h_est = measure_h(blk["text"], col_w, h_pt, h_ls, bold=True)
                 tb = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(h_est + 0.16 * s))
                 zero_tb_margins(tb.text_frame)
                 tb.text_frame.word_wrap = True
                 ph2 = tb.text_frame.paragraphs[0]
                 ph2.line_spacing = h_ls
                 add_rich_runs(ph2, blk["text"], body_font, h_pt, hex_rgb(pal["ink"]), default_bold=True)
-                cur_y += h_est + 0.30 * s
+                cur_y += h_est + 0.26 * s
 
             elif btype == "para":
-                h_est = fm.height_cm(blk["text"], col_w, text_pt, body_ls)
-                tb = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(h_est + 0.2 * s))
+                h_est = measure_h(blk["text"], col_w, text_pt, body_ls)
+                tb = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(h_est + 0.16 * s))
                 zero_tb_margins(tb.text_frame)
                 tb.text_frame.word_wrap = True
                 pp = tb.text_frame.paragraphs[0]
                 pp.line_spacing = body_ls
                 add_rich_runs(pp, blk["text"], body_font, text_pt, hex_rgb(pal["ink"]))
-                cur_y += h_est + 0.58 * s
+                cur_y += h_est + (0.58 if is_zh else 0.36) * s
 
             elif btype == "list":
-                item_hs = [fm.height_cm("• " + it, col_w - 0.5 * s, text_pt, body_ls) for it in blk["items"]]
-                total_h = sum(item_hs) + len(item_hs) * 0.42 * s
-                tb = slide.shapes.add_textbox(Cm(x + 0.35 * s), Cm(cur_y), Cm(col_w - 0.35 * s), Cm(total_h + 0.3 * s))
+                item_hs = [measure_h("• " + it, col_w - 0.5 * s, text_pt, body_ls) for it in blk["items"]]
+                item_gap = (0.42 if is_zh else 0.24) * s
+                total_h = sum(item_hs) + max(0, len(item_hs) - 1) * item_gap
+                tb = slide.shapes.add_textbox(Cm(x + 0.35 * s), Cm(cur_y), Cm(col_w - 0.35 * s), Cm(total_h + 0.22 * s))
                 zero_tb_margins(tb.text_frame)
                 tb.text_frame.word_wrap = True
                 for idx_l, it in enumerate(blk["items"]):
                     pl = tb.text_frame.paragraphs[0] if idx_l == 0 else tb.text_frame.add_paragraph()
                     pl.line_spacing = body_ls
-                    pl.space_after = Pt((11.5 if is_zh else 8.5) * s)
+                    pl.space_after = Pt((11.5 if is_zh else 6.5) * s)
                     prefix = f"{idx_l + 1}. " if blk.get("ordered") else "• "
                     add_rich_runs(pl, prefix, body_font, text_pt, hex_rgb(pal["primary"]), default_bold=True)
                     add_rich_runs(pl, it, body_font, text_pt, hex_rgb(pal["ink"]))
-                cur_y += total_h + 0.45 * s
+                cur_y += total_h + (0.45 if is_zh else 0.32) * s
 
             elif btype == "box":
                 inner_w = col_w - 2 * pad_x
                 b_pt = text_pt
                 lines_in = [l.strip() for l in blk["body"].splitlines() if l.strip()]
-                body_h = sum(fm.height_cm(l, inner_w - 0.2 * s, b_pt, box_ls) + 0.30 * s for l in lines_in)
+                b_gap = (0.30 if is_zh else 0.18) * s
+                body_h = sum(measure_h(l, inner_w - 0.2 * s, b_pt, box_ls) for l in lines_in) + max(0, len(lines_in) - 1) * b_gap
                 iy, card_h, note_h = begin_card(x, cur_y, blk["title"], body_h, blk["note"])
-                tb_b = slide.shapes.add_textbox(Cm(x + pad_x), Cm(iy), Cm(inner_w), Cm(body_h + 0.2 * s))
+                tb_b = slide.shapes.add_textbox(Cm(x + pad_x), Cm(iy), Cm(inner_w), Cm(body_h + 0.18 * s))
                 zero_tb_margins(tb_b.text_frame)
                 tb_b.text_frame.word_wrap = True
                 for idx_b, l in enumerate(lines_in):
                     pb = tb_b.text_frame.paragraphs[0] if idx_b == 0 else tb_b.text_frame.add_paragraph()
                     pb.line_spacing = box_ls
-                    pb.space_after = Pt((9.5 if is_zh else 7.5) * s)
+                    pb.space_after = Pt((9.5 if is_zh else 5.5) * s)
                     if re.match(r"^[-*]\s+", l):
                         add_rich_runs(pb, "• ", body_font, b_pt, hex_rgb(pal["primary"]), default_bold=True)
                         add_rich_runs(pb, re.sub(r"^[-*]\s+", "", l), body_font, b_pt, hex_rgb(pal["ink"]))
                     else:
                         add_rich_runs(pb, l, body_font, b_pt, hex_rgb(pal["ink"]))
-                draw_card_note(x, iy + body_h + 0.15 * s, blk["note"], note_h)
-                cur_y += card_h + 0.80 * s
+                draw_card_note(x, iy + body_h + 0.12 * s, blk["note"], note_h)
+                cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
             elif btype == "pipeline":
                 inner_w = col_w - 2 * pad_x
@@ -1105,9 +1122,9 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 sw = inner_w / ns
                 head_pt, desc_pt = 0.70 * text_pt, 0.68 * text_pt
                 step_hs = [
-                    fm.height_cm(f"{snum}. {shead} →", sw - 0.55 * s, head_pt, 1.18, bold=True)
-                    + fm.height_cm(sdesc, sw - 0.55 * s, desc_pt, 1.24)
-                    + 0.25 * s
+                    measure_h(f"{snum}. {shead} →", sw - 0.55 * s, head_pt, 1.14, bold=True)
+                    + measure_h(sdesc, sw - 0.55 * s, desc_pt, 1.16)
+                    + 0.20 * s
                     for snum, shead, sdesc in steps
                 ]
                 body_h = max(step_hs) if step_hs else 2.5 * s
@@ -1124,11 +1141,11 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                     arrow = " →" if si < ns - 1 else ""
                     add_rich_runs(tb_s.text_frame.paragraphs[0], f"{snum}. {shead}{arrow}", body_font, head_pt, hex_rgb(pal["primary"]), default_bold=True)
                     pd = tb_s.text_frame.add_paragraph()
-                    pd.line_spacing = 1.24
-                    pd.space_before = Pt(3.5 * s)
+                    pd.line_spacing = 1.16
+                    pd.space_before = Pt(3.0 * s)
                     add_rich_runs(pd, sdesc, body_font, desc_pt, hex_rgb(pal["muted"]))
-                draw_card_note(x, iy + body_h + 0.15 * s, blk.get("note", ""), note_h)
-                cur_y += card_h + 0.80 * s
+                draw_card_note(x, iy + body_h + 0.12 * s, blk.get("note", ""), note_h)
+                cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
             elif btype == "eq_box":
                 inner_w = col_w - 2 * pad_x
@@ -1141,22 +1158,23 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 iy, card_h, note_h = begin_card(x, cur_y, blk["title"], eq_h, blk["note"])
                 if eq_png:
                     slide.shapes.add_picture(str(eq_png), Cm(x + pad_x), Cm(iy), width=Cm(inner_w), height=Cm(eq_h))
-                draw_card_note(x, iy + eq_h + 0.20 * s, blk["note"], note_h)
-                cur_y += card_h + 0.80 * s
+                draw_card_note(x, iy + eq_h + 0.16 * s, blk["note"], note_h)
+                cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
             elif btype == "figure":
                 inner_w = col_w - 2 * pad_x
                 img_p = resolve_raster_image(blk["path"], input_path.parent, repo_root, tmp_dir)
                 if img_p:
+                    fig_cap = (15.8 if n_cols == 2 else 17.8) * s
                     with Image.open(img_p) as im:
-                        fig_h = min(17.5 * s, inner_w * (im.size[1] / im.size[0]))
+                        fig_h = min(fig_cap, inner_w * (im.size[1] / im.size[0]))
                 else:
-                    fig_h = 14.5 * s
+                    fig_h = (12.0 if n_cols == 2 else 14.0) * s
                 iy, card_h, note_h = begin_card(x, cur_y, blk["title"], fig_h, blk["note"])
                 if img_p:
                     add_picture_fit(slide, img_p, x + pad_x, iy, inner_w, fig_h, align_x="center")
-                draw_card_note(x, iy + fig_h + 0.22 * s, blk["note"], note_h)
-                cur_y += card_h + 0.80 * s
+                draw_card_note(x, iy + fig_h + 0.18 * s, blk["note"], note_h)
+                cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
             elif btype == "table":
                 inner_w = col_w - 2 * pad_x
@@ -1172,7 +1190,7 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 tot_mw = sum(col_max_w)
                 col_ws = [inner_w * (w / tot_mw) for w in col_max_w]
                 row_hs = [
-                    max(1.02 * s, max(fm.height_cm(r[ci] if ci < len(r) else "", col_ws[ci] - 0.28 * s, cell_pt, 1.10, bold=(ri == 0)) for ci in range(n_c)) + 0.20 * s)
+                    max((1.02 if is_zh else 0.90) * s, max(measure_h(r[ci] if ci < len(r) else "", col_ws[ci] - 0.28 * s, cell_pt, 1.08, bold=(ri == 0)) for ci in range(n_c)) + 0.16 * s)
                     for ri, r in enumerate(rows)
                 ]
                 tbl_h = sum(row_hs)
@@ -1192,8 +1210,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                         cell = tbl.cell(ri, ci)
                         cell.margin_left = Cm(0.14 * s)
                         cell.margin_right = Cm(0.14 * s)
-                        cell.margin_top = Cm(0.08 * s)
-                        cell.margin_bottom = Cm(0.08 * s)
+                        cell.margin_top = Cm(0.06 * s)
+                        cell.margin_bottom = Cm(0.06 * s)
                         cell.fill.solid()
                         cell.fill.fore_color.rgb = hex_rgb(pal["card_bg"])
                         cell.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -1204,29 +1222,57 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                         pc = cell.text_frame.paragraphs[0]
                         pc.alignment = PP_ALIGN.LEFT if ci == 0 else PP_ALIGN.RIGHT
                         add_rich_runs(pc, row[ci] if ci < len(row) else "", body_font, cell_pt, hex_rgb(pal["ink"]), default_bold=(ri == 0))
-                draw_card_note(x, iy + tbl_h + 0.25 * s, blk["note"], note_h)
-                cur_y += card_h + 0.80 * s
+                draw_card_note(x, iy + tbl_h + 0.18 * s, blk["note"], note_h)
+                cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
             elif btype == "references":
-                add_hline(slide, x, cur_y + 0.25 * s, col_w, pal["line"], 0.05 * s)
-                cur_y += 0.55 * s
+                add_hline(slide, x, cur_y + 0.20 * s, col_w, pal["line"], 0.05 * s)
+                cur_y += 0.45 * s
                 rtitle = blk["title"] or ("參考文獻" if is_zh else "References")
-                tb_rt = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(1.05 * s))
+                tb_rt = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(0.95 * s))
                 zero_tb_margins(tb_rt.text_frame)
                 add_rich_runs(tb_rt.text_frame.paragraphs[0], rtitle, body_font, 0.90 * text_pt, hex_rgb("3A3A36"), default_bold=True)
-                cur_y += 1.15 * s
+                cur_y += 1.05 * s
                 ref_pt = 0.60 * text_pt
-                ref_ls = 1.26 if is_zh else 1.20
-                avail_h = max(4.0 * s, col_bottom - cur_y)
-                tb_r = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(avail_h))
-                zero_tb_margins(tb_r.text_frame)
-                tb_r.text_frame.word_wrap = True
-                for ri, entry in enumerate(blk["entries"]):
-                    pr = tb_r.text_frame.paragraphs[0] if ri == 0 else tb_r.text_frame.add_paragraph()
-                    pr.line_spacing = ref_ls
-                    pr.space_after = Pt(4.5 * s)
-                    set_hanging_indent(pr, 0.95 * s)
-                    add_rich_runs(pr, entry, body_font, ref_pt, hex_rgb("3A3A36"))
+                ref_ls = 1.24 if is_zh else 1.14
+                entries = blk["entries"]
+                if n_cols == 2 and len(entries) >= 4:
+                    # 2-column compact reference grid matching examples/en_2col.typ & zh_2col.typ
+                    mid = (len(entries) + 1) // 2
+                    rgap = 0.70 * s
+                    rw = (col_w - rgap) / 2
+                    avail_h = max(4.0 * s, col_bottom - cur_y)
+                    sub_hs = []
+                    for ci_r, chunk in enumerate((entries[:mid], entries[mid:])):
+                        rx_r = x + ci_r * (rw + rgap)
+                        tb_r = slide.shapes.add_textbox(Cm(rx_r), Cm(cur_y), Cm(rw), Cm(avail_h))
+                        zero_tb_margins(tb_r.text_frame)
+                        tb_r.text_frame.word_wrap = True
+                        for ri, entry in enumerate(chunk):
+                            pr = tb_r.text_frame.paragraphs[0] if ri == 0 else tb_r.text_frame.add_paragraph()
+                            pr.line_spacing = ref_ls
+                            pr.space_after = Pt(3.5 * s)
+                            set_hanging_indent(pr, 0.85 * s)
+                            add_rich_runs(pr, entry, body_font, ref_pt, hex_rgb("3A3A36"))
+                        sub_hs.append(sum(measure_h(e, rw - 0.85 * s, ref_pt, ref_ls) + 0.12 * s for e in chunk))
+                    cur_y += max(sub_hs) if sub_hs else 0.0
+                else:
+                    avail_h = max(4.0 * s, col_bottom - cur_y)
+                    tb_r = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(avail_h))
+                    zero_tb_margins(tb_r.text_frame)
+                    tb_r.text_frame.word_wrap = True
+                    for ri, entry in enumerate(entries):
+                        pr = tb_r.text_frame.paragraphs[0] if ri == 0 else tb_r.text_frame.add_paragraph()
+                        pr.line_spacing = ref_ls
+                        pr.space_after = Pt(3.8 * s)
+                        set_hanging_indent(pr, 0.90 * s)
+                        add_rich_runs(pr, entry, body_font, ref_pt, hex_rgb("3A3A36"))
+                    cur_y += sum(measure_h(e, col_w - 0.90 * s, ref_pt, ref_ls) + 0.14 * s for e in entries)
+
+        if cur_y > col_bottom + 0.5 * s:
+            print(f"[PPTX WARN] Column {col_idx + 1} overflowed bottom margin by {cur_y - col_bottom:.1f} cm")
+        else:
+            print(f"[PPTX OK] Final column {col_idx + 1} clearance above footer: {col_bottom - cur_y:.1f} cm")
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         prs.save(str(output_path))
