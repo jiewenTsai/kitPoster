@@ -61,6 +61,28 @@ PRESETS: dict[str, dict[str, Any]] = {
     "sienna":  {"page_bg": "FFFFFF", "primary": "9E4A24", "accent": "DFB565", "tint": "F8F0EA", "ink": "141414", "card_bg": "FFFFFF", "line": "D6D2C6", "muted": "555550", "rounded": False},
 }
 
+FONT_SETS: dict[str, dict[str, Any]] = {
+    "ms": {
+        "latin": "Arial",
+        "cjk": "Microsoft JhengHei",
+        "math": "Cambria Math",
+        "mono": "Consolas",
+        # Measured OS/2 (ascent + descent) / em ratios in PowerPoint DirectWrite
+        "box_factor_latin": 1.15,
+        "box_factor_cjk": 1.35,
+    },
+    "noto": {
+        "latin": "Roboto",
+        "cjk": "Noto Sans CJK TC",
+        "math": "Noto Sans Math",
+        "mono": "Noto Sans Mono",
+        "box_factor_latin": 1.16,
+        "box_factor_cjk": 1.28,
+    },
+}
+
+ACTIVE_FONT_SET: dict[str, Any] = FONT_SETS["ms"]
+
 
 def hex_rgb(code: str) -> RGBColor:
     c = code.lstrip("#")
@@ -84,61 +106,103 @@ def find_quarto_tool(name: str) -> str | None:
 
 
 # =============================================================================
-# Font-Metric Exact Wrapping (uses bundled static fonts in `fonts/`)
+# Font-Metric Exact Wrapping (supports Windows MS defaults & bundled Noto/Roboto)
 # =============================================================================
 class FontMeasurer:
-    def __init__(self, repo_root: Path):
+    def __init__(self, repo_root: Path, font_set: str = "ms"):
         self.fonts_dir = repo_root / "fonts"
-        self._cache: dict[tuple[str, int], ImageFont.FreeTypeFont | None] = {}
+        self.win_fonts = Path("C:/Windows/Fonts")
+        self.font_set = font_set if font_set in FONT_SETS else "ms"
+        self.spec = FONT_SETS[self.font_set]
+        self._cache: dict[tuple[str, bool, int], ImageFont.FreeTypeFont | None] = {}
 
-    def _get_font(self, is_cjk: bool, bold: bool, px: int) -> ImageFont.FreeTypeFont | None:
-        if is_cjk:
-            fname = "NotoSansCJKtc-Bold.otf" if bold else "NotoSansCJKtc-Regular.otf"
-        else:
-            fname = "Roboto-Bold.ttf" if bold else "Roboto-Regular.ttf"
-        key = (fname, px)
+    def _load_first(self, candidates: list[tuple[Path, int]], px: int) -> ImageFont.FreeTypeFont | None:
+        for fp, idx in candidates:
+            if fp.exists():
+                try:
+                    return ImageFont.truetype(str(fp), px, index=idx)
+                except Exception:
+                    continue
+        return None
+
+    def _get_font(self, kind: str, bold: bool, px: int) -> ImageFont.FreeTypeFont | None:
+        key = (kind, bold, px)
         if key not in self._cache:
-            fp = self.fonts_dir / fname
-            self._cache[key] = ImageFont.truetype(str(fp), px) if fp.exists() else None
+            cands: list[tuple[Path, int]] = []
+            if self.font_set == "ms":
+                if kind == "cjk":
+                    cands += [
+                        (self.win_fonts / ("msjhbd.ttc" if bold else "msjh.ttc"), 0),
+                        (self.fonts_dir / ("NotoSansCJKtc-Bold.otf" if bold else "NotoSansCJKtc-Regular.otf"), 0),
+                    ]
+                elif kind == "math":
+                    cands += [
+                        (self.win_fonts / "cambria.ttc", 1),
+                        (self.win_fonts / "arial.ttf", 0),
+                    ]
+                else:
+                    cands += [
+                        (self.win_fonts / ("arialbd.ttf" if bold else "arial.ttf"), 0),
+                        (self.fonts_dir / ("Roboto-Bold.ttf" if bold else "Roboto-Regular.ttf"), 0),
+                    ]
+            else:
+                if kind == "cjk":
+                    cands += [
+                        (self.fonts_dir / ("NotoSansCJKtc-Bold.otf" if bold else "NotoSansCJKtc-Regular.otf"), 0),
+                        (self.win_fonts / ("msjhbd.ttc" if bold else "msjh.ttc"), 0),
+                    ]
+                else:
+                    cands += [
+                        (self.fonts_dir / ("Roboto-Bold.ttf" if bold else "Roboto-Regular.ttf"), 0),
+                        (self.win_fonts / ("arialbd.ttf" if bold else "arial.ttf"), 0),
+                    ]
+            self._cache[key] = self._load_first(cands, px)
         return self._cache[key]
 
-    def text_width_cm(self, plain: str, font_pt: float, bold: bool = False) -> float:
+    def _is_cjk_char(self, ch: str) -> bool:
+        o = ord(ch)
+        return (0x3000 <= o <= 0x9FFF) or (0xF900 <= o <= 0xFAFF) or (0xFF00 <= o <= 0xFFEF)
+
+    def text_width_cm(self, plain: str, font_pt: float, bold: bool = False, math: bool = False) -> float:
         # Render-measure at 72 DPI so 1 px == 1 pt == 0.0352778 cm
         px = max(8, int(round(font_pt)))
-        f_cjk = self._get_font(True, bold, px)
-        f_lat = self._get_font(False, bold, px)
+        f_cjk = self._get_font("cjk", bold, px)
+        f_lat = self._get_font("math" if math else "latin", bold, px)
         if f_cjk is None and f_lat is None:
-            pts = sum((1.02 if ord(ch) > 127 else 0.54) * font_pt for ch in plain)
+            pts = sum((1.04 if self._is_cjk_char(ch) else 0.57) * font_pt for ch in plain)
             return pts * 0.0352778
         total_px = 0.0
         for ch in plain:
-            f = f_cjk if (ord(ch) > 127 and f_cjk) else (f_lat or f_cjk)
-            total_px += f.getlength(ch) if f else (font_pt * 0.6)
+            f = f_cjk if (self._is_cjk_char(ch) and not math and f_cjk) else (f_lat or f_cjk)
+            total_px += f.getlength(ch) if f else (font_pt * 0.62)
         return total_px * 0.0352778
 
     def count_lines(self, text: str, max_w_cm: float, font_pt: float, bold: bool = False) -> int:
-        plain = strip_inline_markup(text)
-        if not plain:
+        spans = parse_inline_spans(text)
+        if not spans:
             return 1
-        usable = max(max_w_cm, 1.5)
-        # Tokenize into CJK chars or Latin words so wrapping closely mirrors PowerPoint
-        tokens = re.findall(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]|\S+\s*|\s+", plain)
+        # Conservative 4% safety buffer for PowerPoint DirectWrite kerning & word-wrap margin
+        usable = max(max_w_cm * 0.96, 1.5)
         lines = 1
         cur_w = 0.0
-        for tok in tokens:
-            tw = self.text_width_cm(tok, font_pt, bold=bold)
-            if cur_w > 0 and cur_w + tw > usable:
-                lines += 1
-                cur_w = tw
-            else:
-                cur_w += tw
+        for sp in spans:
+            sp_bold = bold or sp["bold"]
+            sp_math = bool(sp.get("math"))
+            sp_pt = font_pt * (0.70 if (sp["sup"] or sp["sub"]) else (0.96 if sp_math else 1.0))
+            tokens = re.findall(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]|\S+\s*|\s+", sp["text"])
+            for tok in tokens:
+                tw = self.text_width_cm(tok, sp_pt, bold=sp_bold, math=sp_math)
+                if cur_w > 0 and cur_w + tw > usable:
+                    lines += 1
+                    cur_w = tw
+                else:
+                    cur_w += tw
         return lines
 
-    def height_cm(self, text: str, max_w_cm: float, font_pt: float, line_spacing: float = 1.32, bold: bool = False, is_cjk: bool = True) -> float:
+    def height_cm(self, text: str, max_w_cm: float, font_pt: float, line_spacing: float = 1.24, bold: bool = False, is_cjk: bool = True) -> float:
         n_lines = self.count_lines(text, max_w_cm, font_pt, bold=bold)
-        # PowerPoint CJK ascent/descent box is ~1.12x em; Latin (Roboto) is ~1.03x em
-        box_factor = 1.12 if is_cjk else 1.03
-        return n_lines * (font_pt * 0.0352778 * line_spacing * box_factor) + (0.14 if is_cjk else 0.08)
+        box_factor = self.spec["box_factor_cjk"] if is_cjk else self.spec["box_factor_latin"]
+        return n_lines * (font_pt * 0.0352778 * line_spacing * box_factor) + (0.16 if is_cjk else 0.12)
 
 
 def strip_inline_markup(text: str) -> str:
@@ -161,6 +225,7 @@ def parse_inline_spans(text: str) -> list[dict[str, Any]]:
     s = re.sub(r"(?<![A-Za-z0-9*])(\*{1,3})(?=\s+[pP]\s*<)", lambda m: "\uE000" * len(m.group(1)), s)
     # Translate common LaTeX inline Greek/math macros cleanly
     for macro, sym in (
+        ("\\sum", "∑"), ("\\{", "{"), ("\\}", "}"),
         ("\\chi", "χ"), ("\\alpha", "α"), ("\\beta", "β"), ("\\lambda", "λ"),
         ("\\delta", "δ"), ("\\theta", "θ"), ("\\Delta", "Δ"), ("\\equiv", "≡"), ("\\in", "∈"),
     ):
@@ -178,7 +243,7 @@ def parse_inline_spans(text: str) -> list[dict[str, Any]]:
     def flush():
         if buf:
             txt = "".join(buf).replace("\uE000", "*")
-            spans.append({"text": txt, "bold": bold, "italic": italic, "sup": sup, "sub": sub})
+            spans.append({"text": txt, "bold": bold, "italic": italic, "sup": sup, "sub": sub, "math": in_math})
             buf.clear()
 
     while i < n:
@@ -196,11 +261,11 @@ def parse_inline_spans(text: str) -> list[dict[str, Any]]:
             if i < n and s[i] == "{":
                 end = s.find("}", i + 1)
                 if end != -1:
-                    spans.append({"text": s[i + 1 : end], "bold": bold, "italic": not is_sup, "sup": is_sup, "sub": not is_sup})
+                    spans.append({"text": s[i + 1 : end], "bold": bold, "italic": not is_sup, "sup": is_sup, "sub": not is_sup, "math": True})
                     i = end + 1
                     continue
             if i < n:
-                spans.append({"text": s[i], "bold": bold, "italic": not is_sup, "sup": is_sup, "sub": not is_sup})
+                spans.append({"text": s[i], "bold": bold, "italic": not is_sup, "sup": is_sup, "sub": not is_sup, "math": True})
                 i += 1
                 continue
         if not in_math and s[i : i + 2] == "**":
@@ -234,6 +299,18 @@ def set_run_baseline(run, pct_thousands: int):
     rPr.set("baseline", str(pct_thousands))
 
 
+def set_run_fonts(run, latin_font: str, ea_font: str):
+    """Set explicit OOXML <a:latin>, <a:ea>, and <a:cs> so bilingual text uses Arial + Microsoft JhengHei cleanly."""
+    run.font.name = latin_font
+    rPr = run._r.get_or_add_rPr()
+    for tag, face in (("a:ea", ea_font), ("a:cs", latin_font)):
+        for old in rPr.findall(qn(tag)):
+            rPr.remove(old)
+        el = OxmlElement(tag)
+        el.set("typeface", face)
+        rPr.append(el)
+
+
 def add_rich_runs(
     paragraph,
     text: str,
@@ -243,13 +320,17 @@ def add_rich_runs(
     default_bold: bool = False,
     sup_color: RGBColor | None = None,
 ):
+    latin_default = font_name
+    ea_default = ACTIVE_FONT_SET["cjk"]
+    math_default = ACTIVE_FONT_SET["math"]
     for sp in parse_inline_spans(text):
         if not sp["text"]:
             continue
         run = paragraph.add_run()
         run.text = sp["text"]
-        run.font.name = font_name
-        run.font.size = Pt(font_size)
+        is_math = bool(sp.get("math"))
+        set_run_fonts(run, math_default if is_math else latin_default, ea_default)
+        run.font.size = Pt(font_size * (0.96 if is_math else 1.0))
         run.font.bold = default_bold or sp["bold"]
         run.font.italic = sp["italic"]
         if sp["sup"]:
@@ -348,13 +429,24 @@ def resolve_raster_image(raw_path: str, base_dir: Path, repo_root: Path, tmp_dir
     return None
 
 
-def render_math_block_png(md_math: str, width_cm: float, font_pt: float, repo_root: Path, tmp_dir: Path) -> Path | None:
-    """Compile Markdown $$...$$ equations via Pandoc -> Typst -> 300 PPI transparent PNG (100% identical to PDF!)."""
+def render_math_block_png(
+    md_math: str,
+    width_cm: float,
+    font_pt: float,
+    repo_root: Path,
+    tmp_dir: Path,
+    font_spec: dict[str, Any] | None = None,
+) -> Path | None:
+    """Compile Markdown $$...$$ equations via Pandoc -> Typst -> 300 PPI transparent PNG."""
     pandoc_exe = find_quarto_tool("pandoc")
     typst_exe = find_quarto_tool("typst")
     if not (pandoc_exe and typst_exe):
         return None
-    h = hashlib.md5(md_math.encode("utf-8")).hexdigest()[:10]
+    fspec = font_spec or ACTIVE_FONT_SET
+    math_font = fspec["math"]
+    latin_font = fspec["latin"]
+    cjk_font = fspec["cjk"]
+    h = hashlib.md5(f"{math_font}:{md_math}".encode("utf-8")).hexdigest()[:10]
     out_png = tmp_dir / f"eq_{h}.png"
     if out_png.exists():
         return out_png
@@ -365,8 +457,8 @@ def render_math_block_png(md_math: str, width_cm: float, font_pt: float, repo_ro
 
     typ_code = (
         f'#set page(width: {width_cm:.2f}cm, height: auto, margin: (x: 0.2cm, y: 0.15cm), fill: none)\n'
-        f'#set text(font: ("Roboto", "Noto Sans CJK TC"), size: {font_pt:.1f}pt, fill: rgb("#141414"))\n'
-        '#show math.equation: set text(font: "Noto Sans Math")\n'
+        f'#set text(font: ("{latin_font}", "{cjk_font}"), size: {font_pt:.1f}pt, fill: rgb("#141414"))\n'
+        f'#show math.equation: set text(font: ("{math_font}", "Noto Sans Math", "New Computer Modern Math"))\n'
         '#set math.equation(numbering: "(1)")\n'
         '#show math.equation.where(block: true): set block(above: 0.55em, below: 0.55em)\n'
         + conv.stdout
@@ -407,7 +499,7 @@ def extract_format_opts(meta: dict[str, Any]) -> dict[str, Any]:
             if "kit-poster" in str(k) and isinstance(v, dict):
                 opts.update(v)
     for k in (
-        "paper", "orientation", "columns", "lang", "body-size", "preset",
+        "paper", "orientation", "columns", "lang", "body-size", "preset", "pptx-font-set",
         "bg-theme", "kit-bg", "bg-style", "bottom-banner", "watermark",
         "conference", "institute", "email", "left-logo", "right-logo", "foot-logo",
         "author-qrs", "author-qr-url", "author-qr-label", "qr-url", "qr-label",
@@ -639,11 +731,23 @@ def add_hline(slide, x_cm: float, y_cm: float, w_cm: float, color_hex: str, thic
 # =============================================================================
 # Main Slide Builder
 # =============================================================================
-def build_pptx(input_path: Path, output_path: Path, preset_override: str | None = None, kit_bg_override: bool | None = None):
+def build_pptx(
+    input_path: Path,
+    output_path: Path,
+    preset_override: str | None = None,
+    kit_bg_override: bool | None = None,
+    font_set_override: str | None = None,
+):
+    global ACTIVE_FONT_SET
     repo_root = Path(__file__).resolve().parent.parent
-    fm = FontMeasurer(repo_root)
     meta, body = parse_qmd(input_path.read_text(encoding="utf-8"))
     opts = extract_format_opts(meta)
+
+    font_set = (font_set_override or str(opts.get("pptx-font-set", "ms"))).lower()
+    if font_set not in FONT_SETS:
+        font_set = "ms"
+    ACTIVE_FONT_SET = FONT_SETS[font_set]
+    fm = FontMeasurer(repo_root, font_set=font_set)
 
     paper_key = str(opts.get("paper", "a0")).lower()
     orientation = str(opts.get("orientation", "portrait")).lower()
@@ -674,23 +778,28 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
     slide.background.fill.solid()
     slide.background.fill.fore_color.rgb = hex_rgb(pal["page_bg"])
 
-    body_font = "Noto Sans CJK TC" if is_zh else "Roboto"
-    mono_font = "Noto Sans Mono"
+    # Dual-script OOXML: <a:latin> uses Arial/Roboto, <a:ea> uses Microsoft JhengHei/Noto Sans CJK TC
+    body_font = ACTIVE_FONT_SET["latin"]
+    mono_font = ACTIVE_FONT_SET["mono"]
     raw_bs = str(opts.get("body-size", "32pt")).strip().lower().removesuffix("pt")
     try:
         user_base_pt = float(raw_bs)
     except ValueError:
         user_base_pt = 32.0
     base_pt = user_base_pt * s
-    # Calibrate CJK optical size (~0.93x) to match Roboto visual weight in PowerPoint;
-    # slightly scale English body (0.92x) to match Typst's tighter optical x-height on A0
-    text_pt = (base_pt * 0.93) if is_zh else (base_pt * 0.97)
-    body_ls = 1.40 if is_zh else 1.20
-    box_ls = 1.34 if is_zh else 1.16
-    pad_x = 0.92 * s
-    pad_y = (0.68 if is_zh else 0.60) * s
-    hdr_py = (0.46 if is_zh else 0.42) * s
-    def measure_h(text: str, max_w: float, pt: float, ls: float = 1.24, bold: bool = False) -> float:
+    if font_set == "ms":
+        # Microsoft JhengHei & Arial have wider glyph advances and taller OS/2 line boxes than Roboto/Noto
+        text_pt = (base_pt * 0.855) if is_zh else (base_pt * 0.90)
+        body_ls = 1.15 if is_zh else 1.16
+        box_ls = 1.12 if is_zh else 1.13
+    else:
+        text_pt = (base_pt * 0.92) if is_zh else (base_pt * 0.94)
+        body_ls = 1.24 if is_zh else 1.16
+        box_ls = 1.20 if is_zh else 1.13
+    pad_x = 0.88 * s
+    pad_y = (0.54 if (is_zh and font_set == "ms") else (0.58 if is_zh else 0.56)) * s
+    hdr_py = (0.38 if (is_zh and font_set == "ms") else (0.40 if is_zh else 0.38)) * s
+    def measure_h(text: str, max_w: float, pt: float, ls: float = 1.16, bold: bool = False) -> float:
         return fm.height_cm(text, max_w, pt, ls, bold=bold, is_cjk=is_zh)
 
     with tempfile.TemporaryDirectory() as tmp_str:
@@ -743,7 +852,6 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
         # =====================================================================
         y_cursor = margin * 0.78
         slot_w = 5.0 * s
-        tier1_h = 4.8 * s
         diam_cm = 4.4 * s
 
         left_logo_raw = str(opts.get("left-logo", "")).strip()
@@ -754,17 +862,21 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             right_logo_raw = "ntnu-red"
         left_logo = resolve_raster_image(left_logo_raw, input_path.parent, repo_root, tmp_dir)
         right_logo = resolve_raster_image(right_logo_raw, input_path.parent, repo_root, tmp_dir)
-        if left_logo:
-            add_circle_badge(slide, left_logo, margin, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s)
-        if right_logo:
-            add_circle_badge(slide, right_logo, page_w - margin - diam_cm, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s)
 
         has_logo = bool(left_logo or right_logo)
         title_x = margin + (slot_w + 0.8 * s if has_logo else 0.0)
         title_w = text_w - (2 * (slot_w + 0.8 * s) if has_logo else 0.0)
         title_str = str(meta.get("title", "Poster Title"))
-        title_base = 69.0 if is_zh else 70.0
+        title_base = (64.0 if font_set == "ms" else 69.0) if is_zh else (64.0 if font_set == "ms" else 70.0)
         title_pt = (title_base if fm.count_lines(title_str, title_w, title_base * s, bold=True) <= 2 else title_base * 0.84) * s
+        title_h = measure_h(title_str, title_w, title_pt, 1.08, bold=True)
+        tier1_h = max(4.8 * s, title_h + 0.30 * s)
+
+        if left_logo:
+            add_circle_badge(slide, left_logo, margin, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s)
+        if right_logo:
+            add_circle_badge(slide, right_logo, page_w - margin - diam_cm, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s)
+
         tb_t = slide.shapes.add_textbox(Cm(title_x), Cm(y_cursor), Cm(title_w), Cm(tier1_h))
         tf_t = tb_t.text_frame
         zero_tb_margins(tf_t)
@@ -772,10 +884,11 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
         tf_t.vertical_anchor = MSO_ANCHOR.MIDDLE
         pt = tf_t.paragraphs[0]
         pt.alignment = PP_ALIGN.CENTER
+        pt.line_spacing = 1.08
         add_rich_runs(pt, title_str, body_font, title_pt, hex_rgb(pal["ink"]), default_bold=True)
 
-        # Clean 21mm breathing space below Title (matches `v(21mm * s)` in sciposter.typ)
-        y_cursor += tier1_h + 2.1 * s
+        # Clean breathing space below Title (never collides with Tier 2 even for 2–3 line Arial/JhengHei titles)
+        y_cursor += tier1_h + 1.85 * s
 
         # =====================================================================
         # TIER 2: Unified Brite Cards — 2/3 Takeaways | 1/3 Independent Author Card
@@ -794,7 +907,7 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             l_hdr_h = lh_text_h + 2 * hdr_py
 
             tk_pt = 1.05 * text_pt
-            tk_ls = 1.30 if is_zh else 1.12
+            tk_ls = 1.14 if (is_zh and font_set == "ms") else (1.28 if is_zh else 1.12)
             tk_text_w = left_w - 2 * pad_x - 1.60 * s
             tk_heights = [measure_h(str(p), tk_text_w, tk_pt, tk_ls) for p in takeaways]
             left_h = l_hdr_h + pad_y + sum(tk_heights) + max(0, len(takeaways) - 1) * (0.38 if is_zh else 0.26) * s + pad_y
@@ -857,9 +970,12 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 aqr_list = [{"url": str(opts["author-qr-url"]), "label": str(opts.get("author-qr-label", ""))}]
             n_aqr = len(aqr_list)
             aqr_sz = (1.75 if n_aqr >= 2 else 2.10) * s
+            aqr_lbl_pt = 0.46 * text_pt
+            aqr_lbl_w = aqr_sz + 0.92 * s
+            aqr_lbl_h = max((measure_h(str(qd.get("label", "")).strip(), aqr_lbl_w, aqr_lbl_pt, 1.08, bold=True) for qd in aqr_list if str(qd.get("label", "")).strip()), default=0.0)
             has_email = bool(opts.get("email"))
             has_bottom_row = has_email or n_aqr > 0
-            bot_row_h = max(1.0 * s if has_email else 0.0, (aqr_sz + 0.65 * s) if n_aqr > 0 else 0.0)
+            bot_row_h = max(1.0 * s if has_email else 0.0, (aqr_sz + (aqr_lbl_h + 0.14 * s if aqr_lbl_h > 0 else 0.0)) if n_aqr > 0 else 0.0)
             div_block = 0.45 * s if (inst_list and has_bottom_row) else 0.0
             right_h = r_hdr_h + pad_y + inst_h + div_block + bot_row_h + pad_y
 
@@ -885,9 +1001,10 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 if inst_list:
                     add_hline(slide, rx + pad_x, ry + 0.20 * s, right_w - 2 * pad_x, pal["line"], 0.03 * s)
                     ry += 0.42 * s
-                q_total_w = (n_aqr * aqr_sz + max(0, n_aqr - 1) * 0.50 * s) if n_aqr > 0 else 0.0
+                q_gap = 0.72 * s
+                q_total_w = (n_aqr * aqr_sz + max(0, n_aqr - 1) * q_gap) if n_aqr > 0 else 0.0
                 if has_email:
-                    em_w = right_w - 2 * pad_x - (q_total_w + 0.45 * s if n_aqr > 0 else 0.0)
+                    em_w = right_w - 2 * pad_x - (q_total_w + 0.55 * s if n_aqr > 0 else 0.0)
                     tb_e = slide.shapes.add_textbox(Cm(rx + pad_x), Cm(ry), Cm(em_w), Cm(bot_row_h))
                     zero_tb_margins(tb_e.text_frame)
                     tb_e.text_frame.word_wrap = True
@@ -896,16 +1013,18 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 if n_aqr > 0:
                     qx0 = rx + right_w - pad_x - q_total_w
                     for qi, qd in enumerate(aqr_list):
-                        qx = qx0 + qi * (aqr_sz + 0.50 * s)
+                        qx = qx0 + qi * (aqr_sz + q_gap)
                         aqr_png = make_qr_png(str(qd.get("url", "")), tmp_dir / f"author_qr_{qi}.png")
                         add_picture_fit(slide, aqr_png, qx, ry, aqr_sz, aqr_sz, align_x="center")
                         qlbl = str(qd.get("label", "")).strip()
                         if qlbl:
-                            tb_ql = slide.shapes.add_textbox(Cm(qx - 0.25 * s), Cm(ry + aqr_sz + 0.08 * s), Cm(aqr_sz + 0.50 * s), Cm(0.55 * s))
+                            tb_ql = slide.shapes.add_textbox(Cm(qx - (aqr_lbl_w - aqr_sz) / 2), Cm(ry + aqr_sz + 0.08 * s), Cm(aqr_lbl_w), Cm(aqr_lbl_h + 0.08 * s))
                             zero_tb_margins(tb_ql.text_frame)
+                            tb_ql.text_frame.word_wrap = True
                             pql = tb_ql.text_frame.paragraphs[0]
                             pql.alignment = PP_ALIGN.CENTER
-                            add_rich_runs(pql, qlbl, body_font, 0.46 * text_pt, hex_rgb(pal["muted"]), default_bold=True)
+                            pql.line_spacing = 1.08
+                            add_rich_runs(pql, qlbl, body_font, aqr_lbl_pt, hex_rgb(pal["muted"]), default_bold=True)
 
             col12_top = y_cursor + left_h + 0.85 * s
             col3_top = y_cursor + right_h + 0.85 * s
@@ -938,13 +1057,18 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
         if opts.get("conference"):
             bar_h = 2.2 * s
             add_dual_vbar(slide, margin, f_inner_y + (f_inner_h - bar_h) / 2, bar_h, pal, s)
-            tb_c = slide.shapes.add_textbox(Cm(margin + 0.90 * s), Cm(f_inner_y), Cm(conf_max_w - 0.90 * s), Cm(f_inner_h))
+            conf_str = str(opts["conference"])
+            conf_w = conf_max_w - 0.90 * s
+            conf_pt = text_pt
+            while conf_pt > 0.64 * text_pt and measure_h(conf_str, conf_w, conf_pt, 1.14, bold=True) > f_inner_h:
+                conf_pt *= 0.93
+            tb_c = slide.shapes.add_textbox(Cm(margin + 0.90 * s), Cm(f_inner_y), Cm(conf_w), Cm(f_inner_h))
             zero_tb_margins(tb_c.text_frame)
             tb_c.text_frame.word_wrap = True
             tb_c.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
             pc = tb_c.text_frame.paragraphs[0]
-            pc.line_spacing = 1.24
-            add_rich_runs(pc, str(opts["conference"]), body_font, text_pt, hex_rgb(pal["ink"]), default_bold=True)
+            pc.line_spacing = 1.14
+            add_rich_runs(pc, conf_str, body_font, conf_pt, hex_rgb(pal["ink"]), default_bold=True)
         if qr_url:
             fqr_png = make_qr_png(qr_url, tmp_dir / "footer_qr.png")
             fqx = page_w - margin - qbox
@@ -953,14 +1077,18 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
             add_picture_fit(slide, fqr_png, fqx + 0.22 * s, fqy + 0.22 * s, foot_qr, foot_qr, align_x="center")
             if opts.get("qr-label"):
                 lw = 14.5 * s
+                qrl_str = str(opts["qr-label"])
+                qrl_pt = text_pt
+                while qrl_pt > 0.66 * text_pt and measure_h(qrl_str, lw, qrl_pt, 1.14) > qbox:
+                    qrl_pt *= 0.93
                 tb_fql = slide.shapes.add_textbox(Cm(fqx - lw - 0.50 * s), Cm(fqy), Cm(lw), Cm(qbox))
                 zero_tb_margins(tb_fql.text_frame)
                 tb_fql.text_frame.word_wrap = True
                 tb_fql.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
                 pfql = tb_fql.text_frame.paragraphs[0]
                 pfql.alignment = PP_ALIGN.RIGHT
-                pfql.line_spacing = 1.22
-                add_rich_runs(pfql, str(opts["qr-label"]), body_font, text_pt, hex_rgb(pal["ink"]))
+                pfql.line_spacing = 1.14
+                add_rich_runs(pfql, qrl_str, body_font, qrl_pt, hex_rgb(pal["ink"]))
 
         # =====================================================================
         # BODY: 3-Column Flow with Independent Col 3 Start & Unified Brite Cards
@@ -1097,8 +1225,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 inner_w = col_w - 2 * pad_x
                 b_pt = text_pt
                 lines_in = [l.strip() for l in blk["body"].splitlines() if l.strip()]
-                b_gap = (0.30 if is_zh else 0.18) * s
-                body_h = sum(measure_h(l, inner_w - 0.2 * s, b_pt, box_ls) for l in lines_in) + max(0, len(lines_in) - 1) * b_gap
+                b_gap = (0.36 if is_zh else 0.22) * s
+                body_h = sum(measure_h(re.sub(r"^[-*]\s+", "• ", l), inner_w - 0.1 * s, b_pt, box_ls) for l in lines_in) + max(0, len(lines_in) - 1) * b_gap
                 iy, card_h, note_h = begin_card(x, cur_y, blk["title"], body_h, blk["note"])
                 tb_b = slide.shapes.add_textbox(Cm(x + pad_x), Cm(iy), Cm(inner_w), Cm(body_h + 0.18 * s))
                 zero_tb_margins(tb_b.text_frame)
@@ -1120,7 +1248,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 steps = blk["steps"]
                 ns = max(1, len(steps))
                 sw = inner_w / ns
-                head_pt, desc_pt = 0.70 * text_pt, 0.68 * text_pt
+                head_pt = (0.64 if n_cols >= 3 else 0.70) * text_pt
+                desc_pt = 0.66 * text_pt
                 step_hs = [
                     measure_h(f"{snum}. {shead} →", sw - 0.55 * s, head_pt, 1.14, bold=True)
                     + measure_h(sdesc, sw - 0.55 * s, desc_pt, 1.16)
@@ -1149,7 +1278,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
 
             elif btype == "eq_box":
                 inner_w = col_w - 2 * pad_x
-                eq_png = render_math_block_png(blk["body"], inner_w, 0.82 * base_pt, repo_root, tmp_dir)
+                eq_pt = (0.72 if n_cols >= 3 else 0.80) * base_pt
+                eq_png = render_math_block_png(blk["body"], inner_w, eq_pt, repo_root, tmp_dir, ACTIVE_FONT_SET)
                 if eq_png:
                     with Image.open(eq_png) as im:
                         eq_h = inner_w * (im.size[1] / im.size[0])
@@ -1183,8 +1313,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                 n_r, n_c = len(rows), max(len(r) for r in rows)
 
                 col_max_w = [
-                    max(fm.text_width_cm(strip_inline_markup(r[ci] if ci < len(r) else ""), cell_pt, bold=(ri == 0)) for ri, r in enumerate(rows))
-                    + (0.50 if ci == 0 else 0.82) * s
+                    max(fm.text_width_cm(strip_inline_markup(r[ci] if ci < len(r) else ""), cell_pt, bold=(ri == 0)) for ri, r in enumerate(rows)) * 1.07
+                    + (0.55 if ci == 0 else 0.88) * s
                     for ci in range(n_c)
                 ]
                 tot_mw = sum(col_max_w)
@@ -1194,7 +1324,8 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                     for ri, r in enumerate(rows)
                 ]
                 tbl_h = sum(row_hs)
-                iy, card_h, note_h = begin_card(x, cur_y, blk["title"], tbl_h, blk["note"])
+                tbl_note_gap = (0.36 * s) if blk["note"] else 0.0
+                iy, card_h, note_h = begin_card(x, cur_y, blk["title"], tbl_h + tbl_note_gap, blk["note"])
 
                 tbl_shape = slide.shapes.add_table(n_r, n_c, Cm(x + pad_x), Cm(iy), Cm(inner_w), Cm(tbl_h))
                 tbl = tbl_shape.table
@@ -1222,17 +1353,18 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
                         pc = cell.text_frame.paragraphs[0]
                         pc.alignment = PP_ALIGN.LEFT if ci == 0 else PP_ALIGN.RIGHT
                         add_rich_runs(pc, row[ci] if ci < len(row) else "", body_font, cell_pt, hex_rgb(pal["ink"]), default_bold=(ri == 0))
-                draw_card_note(x, iy + tbl_h + 0.18 * s, blk["note"], note_h)
+                draw_card_note(x, iy + tbl_h + tbl_note_gap, blk["note"], note_h)
                 cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
             elif btype == "references":
                 add_hline(slide, x, cur_y + 0.20 * s, col_w, pal["line"], 0.05 * s)
                 cur_y += 0.45 * s
                 rtitle = blk["title"] or ("參考文獻" if is_zh else "References")
-                tb_rt = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(0.95 * s))
+                rtitle_h = measure_h(rtitle, col_w, 0.90 * text_pt, 1.10, bold=True)
+                tb_rt = slide.shapes.add_textbox(Cm(x), Cm(cur_y), Cm(col_w), Cm(rtitle_h + 0.12 * s))
                 zero_tb_margins(tb_rt.text_frame)
                 add_rich_runs(tb_rt.text_frame.paragraphs[0], rtitle, body_font, 0.90 * text_pt, hex_rgb("3A3A36"), default_bold=True)
-                cur_y += 1.05 * s
+                cur_y += rtitle_h + 0.20 * s
                 ref_pt = 0.60 * text_pt
                 ref_ls = 1.24 if is_zh else 1.14
                 entries = blk["entries"]
@@ -1276,7 +1408,7 @@ def build_pptx(input_path: Path, output_path: Path, preset_override: str | None 
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         prs.save(str(output_path))
-        print(f"[PPTX] Saved editable {paper_key.upper()} ({orientation}, kit_bg={kit_bg}) poster -> {output_path}")
+        print(f"[PPTX] Saved editable {paper_key.upper()} ({orientation}, kit_bg={kit_bg}, font_set={font_set}: {ACTIVE_FONT_SET['latin']}/{ACTIVE_FONT_SET['cjk']}/{ACTIVE_FONT_SET['math']}) -> {output_path}")
 
 
 def main():
@@ -1284,6 +1416,12 @@ def main():
     parser.add_argument("input", type=Path, help="Input .qmd or .md file")
     parser.add_argument("-o", "--output", type=Path, default=None, help="Output .pptx path")
     parser.add_argument("--preset", "--theme", dest="preset", default=None, choices=list(PRESETS.keys()))
+    parser.add_argument(
+        "--font-set",
+        choices=list(FONT_SETS.keys()),
+        default=None,
+        help="Font stack: 'ms' (default: Arial + Microsoft JhengHei + Cambria Math + Consolas) or 'noto' (Roboto + Noto Sans CJK TC + Noto Sans Math)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bg-theme", choices=["clean", "kit"], default=None, help="Override background theme (clean or kit)")
     mode.add_argument("--kit-bg", action="store_true", help="Alias for --bg-theme kit")
@@ -1295,7 +1433,7 @@ def main():
         kit_override = False
     else:
         kit_override = None
-    build_pptx(args.input.resolve(), (args.output or args.input.with_suffix(".pptx")).resolve(), args.preset, kit_override)
+    build_pptx(args.input.resolve(), (args.output or args.input.with_suffix(".pptx")).resolve(), args.preset, kit_override, args.font_set)
 
 
 if __name__ == "__main__":
