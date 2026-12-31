@@ -1,0 +1,19 @@
+# Compiled poster outputs (build locally via tools/render.ps1 or tools/render.sh)
+*.pdf
+*.pptx
+examples/*-preview.png
+/template.typ
+dist/
+
+# Downloaded static fonts (fetch via tools/fetch_fonts.ps1 or tools/fetch_fonts.sh)
+fonts/
+
+# Quarto & Python caches
+/.quarto/
+/_site/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+**/*.quarto_ipynb

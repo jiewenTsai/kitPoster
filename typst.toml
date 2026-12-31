@@ -1,0 +1,19 @@
+[package]
+name = "kit-poster"
+version = "1.0.0"
+entrypoint = "typst/sciposter.typ"
+authors = ["Jie-Wen Tsai <@jiewenTsai>"]
+license = "MIT"
+description = "Bilingual (ZH/EN) academic conference poster with Brite cards and APA 7th tables."
+repository = "https://github.com/jiewenTsai/kitPoster"
+categories = ["poster", "layout"]
+disciplines = ["education", "psychology", "sociology"]
+compiler = "0.13.0"
+exclude = [
+  "docs/**",
+  "examples/*.pdf",
+  "examples/*.pptx",
+  "examples/*-preview.png",
+  "fonts/**",
+  "tools/**",
+]
