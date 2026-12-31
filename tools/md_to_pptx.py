@@ -875,10 +875,6 @@ def build_pptx(
                 if wc_png:
                     wc_pic = slide.shapes.add_picture(str(wc_png), Cm(0), Cm(0), width=Cm(page_w), height=Cm(page_h * 0.285))
                     attach_svg_blip(slide, wc_pic, wc_vec)
-            else:
-                wc = ext_kit / "watercolor-top-300dpi.jpg"
-                if wc.exists():
-                    slide.shapes.add_picture(str(wc), Cm(0), Cm(0), width=Cm(page_w), height=Cm(page_h * 0.285))
         banner_h_cm = (page_w * (248.0 / 2400.0)) if bottom_banner else 0.0
         if watermark:
             wm_p, wm_svg = resolve_image_asset("/_extensions/kit-poster/assets/kit/kit-watermark-bird.svg", input_path.parent, repo_root, tmp_dir, fallback_ppi=140)

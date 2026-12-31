@@ -486,7 +486,7 @@
     } else if effective-bg == "split" {
       place(top + left, rect(width: page-w, height: page-h * 0.105, fill: pal.tint, stroke: (bottom: 1.6pt * s + ink-color)))
     } else if is-kit-bg {
-      place(top + left, image("assets/kit/watercolor-top-300dpi.jpg", width: page-w, height: page-h * 0.285, fit: "cover"))
+      place(top + left, image("assets/kit/watercolor-top.svg", width: page-w, height: page-h * 0.285, fit: "cover"))
       place(center + horizon, dy: -(banner-h * 0.75), image("assets/kit/kit-watermark-bird.svg", width: page-w * 0.54))
       place(bottom + left, image("assets/kit/kit-children-banner-compact.svg", width: page-w, height: banner-h, fit: "cover"))
     }

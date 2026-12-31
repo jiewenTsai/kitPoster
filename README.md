@@ -131,7 +131,7 @@ typst compile --root . examples/zh_3col.typ examples/zh_3col.pdf
 All bundled assets live inside `_extensions/kit-poster/assets/`:
 
 - **`assets/demo/`** — Generic open-source circular badges (`lab-badge.svg`, `univ-badge.svg`). Default in blank examples via `"demo-lab"` / `"demo-univ"` (Quarto) or `demo-lab-logo()` / `demo-univ-logo()` (Typst).
-- **`assets/kit/`** — Toggleable KIT decorative pack (`watercolor-top-300dpi.jpg`, `kit-bird-badge.svg`, `kit-watermark-bird.svg`, `kit-children-banner-compact.svg`, `ntnu-badge-red/blue/classic.svg`). Enable in one line with **`bg-theme: "kit"`** plus `"kit-bird"` / `"ntnu-red"` (Quarto) or `kit-bird-emblem()` / `ntnu-logo(color: "red" | "blue" | "classic")` (Typst).
+- **`assets/kit/`** — Toggleable 100% pure-vector SVG KIT decorative pack (`watercolor-top.svg`, `kit-bird-badge.svg`, `kit-watermark-bird.svg`, `kit-children-banner-compact.svg`, `ntnu-badge-red/blue/classic.svg`). Enable in one line with **`bg-theme: "kit"`** plus `"kit-bird"` / `"ntnu-red"` (Quarto) or `kit-bird-emblem()` / `ntnu-logo(color: "red" | "blue" | "classic")` (Typst).
 
 **Bring your own logo or background:**
 

@@ -21,7 +21,7 @@ $libSrc = Get-Content -Raw -Encoding UTF8 "$RepoRoot\_extensions\kit-poster\scip
 # In Universe lean bundle, if someone writes `bg-theme: "kit"`, gracefully map to pure-vector `"wave"`!
 $kitFallback = "let effective-bg = if effective-bg == `"kit`" { `"wave`" } else { effective-bg }`n  let is-kit-bg = false"
 $libSrc = $libSrc -replace 'let is-kit-bg = effective-bg == "kit"', $kitFallback
-$libSrc = $libSrc -replace 'image\("assets/kit/watercolor-top-300dpi\.jpg"[^)]+\)', '[]'
+$libSrc = $libSrc -replace 'image\("assets/kit/watercolor-top\.svg"[^)]+\)', '[]'
 $libSrc = $libSrc -replace 'image\("assets/kit/kit-watermark-bird\.svg"[^)]+\)', '[]'
 $libSrc = $libSrc -replace 'image\("assets/kit/kit-children-banner-compact\.svg"[^)]+\)', '[]'
 $libSrc = $libSrc -replace '"assets/kit/kit-bird-badge\.svg"', '"/assets/demo/lab-badge.svg"'
