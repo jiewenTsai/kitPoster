@@ -14,7 +14,7 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $OutDir = Join-Path $RepoRoot "dist\typst-universe\packages\preview\kit-poster\$Version"
 
 if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
-New-Item -ItemType Directory -Force -Path "$OutDir\assets\demo", "$OutDir\template\figures" | Out-Null
+New-Item -ItemType Directory -Force -Path "$OutDir\src", "$OutDir\assets\demo", "$OutDir\template\figures" | Out-Null
 
 # 1. Core library (strip optional KIT raster/trademark references so Universe bundle is 100% MIT & < 1 MB)
 $libSrc = Get-Content -Raw -Encoding UTF8 "$RepoRoot\_extensions\kit-poster\sciposter.typ"
@@ -24,14 +24,32 @@ $libSrc = $libSrc -replace 'let is-kit-bg = effective-bg == "kit"', $kitFallback
 $libSrc = $libSrc -replace 'image\("assets/kit/watercolor-top-300dpi\.jpg"[^)]+\)', '[]'
 $libSrc = $libSrc -replace 'image\("assets/kit/kit-watermark-bird\.svg"[^)]+\)', '[]'
 $libSrc = $libSrc -replace 'image\("assets/kit/kit-children-banner-compact\.svg"[^)]+\)', '[]'
-$libSrc = $libSrc -replace '"assets/kit/kit-bird-badge\.svg"', '"assets/demo/lab-badge.svg"'
-$libSrc = $libSrc -replace '"assets/kit/kit-bird-emblem\.svg"', '"assets/demo/lab-badge.svg"'
-$libSrc = $libSrc -replace '"assets/kit/kit-logo\.svg"', '"assets/demo/lab-badge.svg"'
-$libSrc = $libSrc -replace '"assets/kit/ntnu-badge-blue\.svg"', '"assets/demo/univ-badge.svg"'
-$libSrc = $libSrc -replace '"assets/kit/ntnu-badge-classic\.svg"', '"assets/demo/univ-badge.svg"'
-$libSrc = $libSrc -replace '"assets/kit/ntnu-badge-red\.svg"', '"assets/demo/univ-badge.svg"'
-$libSrc = $libSrc -replace '"assets/kit/ntnu-logo\.svg"', '"assets/demo/univ-badge.svg"'
-[IO.File]::WriteAllText("$OutDir\lib.typ", $libSrc, (New-Object Text.UTF8Encoding $false))
+$libSrc = $libSrc -replace '"assets/kit/kit-bird-badge\.svg"', '"/assets/demo/lab-badge.svg"'
+$libSrc = $libSrc -replace '"assets/kit/kit-bird-emblem\.svg"', '"/assets/demo/lab-badge.svg"'
+$libSrc = $libSrc -replace '"assets/kit/kit-logo\.svg"', '"/assets/demo/lab-badge.svg"'
+$libSrc = $libSrc -replace '"assets/kit/ntnu-badge-blue\.svg"', '"/assets/demo/univ-badge.svg"'
+$libSrc = $libSrc -replace '"assets/kit/ntnu-badge-classic\.svg"', '"/assets/demo/univ-badge.svg"'
+$libSrc = $libSrc -replace '"assets/kit/ntnu-badge-red\.svg"', '"/assets/demo/univ-badge.svg"'
+$libSrc = $libSrc -replace '"assets/kit/ntnu-logo\.svg"', '"/assets/demo/univ-badge.svg"'
+$libSrc = $libSrc -replace '"assets/demo/', '"/assets/demo/'
+[IO.File]::WriteAllText("$OutDir\src\poster.typ", $libSrc, (New-Object Text.UTF8Encoding $false))
+
+# Thin public entrypoint (per typst/packages docs/typst.md: only expose public symbols)
+$entrySrc = @'
+#import "src/poster.typ": (
+  circle-badge,
+  demo-lab-logo,
+  demo-univ-logo,
+  metric,
+  poster-box,
+  references,
+  sciposter,
+  sig,
+  sig-head,
+  step-row,
+)
+'@
+[IO.File]::WriteAllText("$OutDir\lib.typ", $entrySrc, (New-Object Text.UTF8Encoding $false))
 
 # 2. MIT original demo vector assets
 Copy-Item "$RepoRoot\_extensions\kit-poster\assets\demo\lab-badge.svg" "$OutDir\assets\demo\"
@@ -130,7 +148,7 @@ For the **Quarto extension** (`quarto use template __GH_USER__/kitPoster`), **ed
 
 ## License
 
-The core library (`lib.typ` and `assets/`) is licensed under the **MIT License** (see `LICENSE`). All starter files inside `template/` are licensed under **MIT-0** (MIT No Attribution), so you may freely use, modify, and distribute posters created from the template without attribution.
+The core library (`lib.typ`, `src/`, and `assets/`) is licensed under the **MIT License** (see `LICENSE`). All starter files inside `template/` are licensed under **MIT-0** (MIT No Attribution), so you may freely use, modify, and distribute posters created from the template without attribution.
 '@
 $uReadme = $uReadme.Replace('__VERSION__', $Version).Replace('__GH_USER__', $GitHubUser)
 [IO.File]::WriteAllText("$OutDir\README.md", $uReadme, (New-Object Text.UTF8Encoding $false))

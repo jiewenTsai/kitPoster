@@ -10,7 +10,7 @@
   else if val == "ntnu-classic" or val.ends-with("ntnu-badge-classic.svg") { ntnu-logo(height: h, color: "classic") }
   else {
     context {
-      let sz = if h == auto { 44mm * _ctx.get().scale } else { h }
+      let sz = if h == auto { 44mm * poster-ctx.get().scale } else { h }
       circle-badge(height: sz)[#image(val, height: sz * 0.92)]
     }
   }
