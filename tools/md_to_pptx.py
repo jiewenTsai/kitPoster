@@ -41,6 +41,10 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.opc.package import Part
+from pptx.opc.packuri import PackURI
+from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.util import Cm, Pt
@@ -379,11 +383,44 @@ def set_cell_border(cell, side: str, width_pt: float | None, color_hex: str | No
 
 
 # =============================================================================
-# High-Res Asset & Equation Rendering via Bundled Typst + Pandoc (300 PPI!)
+# High-Res Asset, Native OOXML SVG & Equation Rendering via Bundled Typst
 # =============================================================================
-def resolve_raster_image(raw_path: str, base_dir: Path, repo_root: Path, tmp_dir: Path) -> Path | None:
+_SVG_COUNTER = 0
+
+
+def attach_svg_blip(slide, pic, svg_path: Path | None):
+    """Attach native Office 2016+ SVG vector blip (`asvg:svgBlip`) alongside the PNG fallback."""
+    global _SVG_COUNTER
+    if svg_path is None or not svg_path.exists() or svg_path.suffix.lower() != ".svg":
+        return
+    _SVG_COUNTER += 1
+    part_uri = PackURI(f"/ppt/media/vector_{_SVG_COUNTER}.svg")
+    svg_part = Part(part_uri, "image/svg+xml", slide.part.package, svg_path.read_bytes())
+    svg_rId = slide.part.relate_to(svg_part, RT.IMAGE)
+    blip = pic._element.blipFill.blip
+    extLst = blip.find(qn("a:extLst"))
+    if extLst is None:
+        extLst = parse_xml('<a:extLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>')
+        blip.append(extLst)
+    ext = parse_xml(
+        f'<a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}">'
+        f'<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" '
+        f'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="{svg_rId}"/>'
+        f'</a:ext>'
+    )
+    extLst.append(ext)
+
+
+def resolve_image_asset(
+    raw_path: str,
+    base_dir: Path,
+    repo_root: Path,
+    tmp_dir: Path,
+    fallback_ppi: int = 220,
+) -> tuple[Path | None, Path | None]:
+    """Resolve an image path into `(png_fallback_path, native_svg_path_or_None)`."""
     if not raw_path:
-        return None
+        return None, None
     ext_assets = repo_root / "_extensions" / "kit-poster" / "assets"
     shortcuts = {
         "demo-lab": ext_assets / "demo" / "lab-badge.svg",
@@ -402,19 +439,20 @@ def resolve_raster_image(raw_path: str, base_dir: Path, repo_root: Path, tmp_dir
         if not p.exists():
             p = ext_assets / raw_path.lstrip("/").removeprefix("assets/")
     if not p.exists():
-        return None
+        return None, None
     if p.suffix.lower() != ".svg":
-        return p
+        return p, None
 
+    svg_src = p
     # Only reuse a sibling PNG if it is newer than the SVG source
     svg_mtime = p.stat().st_mtime
     for cand in (p.with_name(f"{p.stem}-h1024.png"), p.with_suffix(".png")):
         if cand.exists() and cand.stat().st_mtime >= svg_mtime:
-            return cand
+            return cand, svg_src
 
     typst_exe = find_quarto_tool("typst")
     if typst_exe:
-        out_png = tmp_dir / f"{p.stem}_300dpi.png"
+        out_png = tmp_dir / f"{p.stem}_{fallback_ppi}dpi.png"
         if not out_png.exists():
             rel_img = "/" + p.resolve().relative_to(repo_root.resolve()).as_posix()
             # Use stdin (`-`) so Typst `--root` never rejects a temp file outside the repo!
@@ -422,11 +460,18 @@ def resolve_raster_image(raw_path: str, base_dir: Path, repo_root: Path, tmp_dir
             cmd = [typst_exe, "compile", "--root", str(repo_root)]
             if (repo_root / "fonts").exists():
                 cmd += ["--font-path", str(repo_root / "fonts")]
-            cmd += ["--format", "png", "--ppi", "240", "-", str(out_png)]
+            cmd += ["--format", "png", "--ppi", str(fallback_ppi), "-", str(out_png)]
             res = subprocess.run(cmd, input=typ_src, capture_output=True, text=True, encoding="utf-8")
             if res.returncode == 0 and out_png.exists():
-                return out_png
-    return None
+                return out_png, svg_src
+        elif out_png.exists():
+            return out_png, svg_src
+    return None, svg_src
+
+
+def resolve_raster_image(raw_path: str, base_dir: Path, repo_root: Path, tmp_dir: Path) -> Path | None:
+    png_p, _ = resolve_image_asset(raw_path, base_dir, repo_root, tmp_dir)
+    return png_p
 
 
 def render_math_block_png(
@@ -617,7 +662,16 @@ def zero_tb_margins(tf):
     tf.margin_bottom = Cm(0)
 
 
-def add_picture_fit(slide, img_path: Path, left_cm: float, top_cm: float, max_w_cm: float, max_h_cm: float, align_x: str = "center") -> tuple[float, float]:
+def add_picture_fit(
+    slide,
+    img_path: Path,
+    left_cm: float,
+    top_cm: float,
+    max_w_cm: float,
+    max_h_cm: float,
+    align_x: str = "center",
+    svg_path: Path | None = None,
+) -> tuple[float, float]:
     with Image.open(img_path) as im:
         iw, ih = im.size
     aspect = iw / ih
@@ -628,7 +682,8 @@ def add_picture_fit(slide, img_path: Path, left_cm: float, top_cm: float, max_w_
         w_cm = h_cm * aspect
     x_cm = left_cm + ((max_w_cm - w_cm) / 2 if align_x == "center" else (max_w_cm - w_cm if align_x == "right" else 0.0))
     y_cm = top_cm + (max_h_cm - h_cm) / 2
-    slide.shapes.add_picture(str(img_path), Cm(x_cm), Cm(y_cm), width=Cm(w_cm), height=Cm(h_cm))
+    pic = slide.shapes.add_picture(str(img_path), Cm(x_cm), Cm(y_cm), width=Cm(w_cm), height=Cm(h_cm))
+    attach_svg_blip(slide, pic, svg_path)
     return w_cm, h_cm
 
 
@@ -679,7 +734,7 @@ def add_brite_card(
         add_hline(slide, x_cm, y_cm + hdr_h_cm, w_cm, pal["ink"], 0.064 * s)
 
 
-def add_circle_badge(slide, img_path: Path, x_cm: float, y_cm: float, diam_cm: float, pal: dict[str, str], s: float):
+def add_circle_badge(slide, img_path: Path, x_cm: float, y_cm: float, diam_cm: float, pal: dict[str, str], s: float, svg_path: Path | None = None):
     """Brite black-ringed circular badge with crisp subtle shadow matching `_circle-badge` in `sciposter.typ`."""
     sh = 0.105 * s
     sh_ov = slide.shapes.add_shape(MSO_SHAPE.OVAL, Cm(x_cm + sh), Cm(y_cm + sh), Cm(diam_cm), Cm(diam_cm))
@@ -696,7 +751,7 @@ def add_circle_badge(slide, img_path: Path, x_cm: float, y_cm: float, diam_cm: f
     disable_shape_shadow(ov)
 
     pad = diam_cm * 0.03
-    add_picture_fit(slide, img_path, x_cm + pad, y_cm + pad, diam_cm - 2 * pad, diam_cm - 2 * pad, align_x="center")
+    add_picture_fit(slide, img_path, x_cm + pad, y_cm + pad, diam_cm - 2 * pad, diam_cm - 2 * pad, align_x="center", svg_path=svg_path)
 
 
 def add_dual_vbar(slide, x_cm: float, y_cm: float, h_cm: float, pal: dict[str, str], s: float):
@@ -814,18 +869,26 @@ def build_pptx(
             add_hline(slide, 0.0, page_h * 0.105, page_w, pal["ink"], 0.056 * s)
         ext_kit = repo_root / "_extensions" / "kit-poster" / "assets" / "kit"
         if bg_style == "watercolor":
-            wc = ext_kit / "watercolor-top-300dpi.jpg"
-            if wc.exists():
-                slide.shapes.add_picture(str(wc), Cm(0), Cm(0), width=Cm(page_w), height=Cm(page_h * 0.285))
+            wc_svg = ext_kit / "watercolor-top.svg"
+            if wc_svg.exists():
+                wc_png, wc_vec = resolve_image_asset("/_extensions/kit-poster/assets/kit/watercolor-top.svg", input_path.parent, repo_root, tmp_dir, fallback_ppi=96)
+                if wc_png:
+                    wc_pic = slide.shapes.add_picture(str(wc_png), Cm(0), Cm(0), width=Cm(page_w), height=Cm(page_h * 0.285))
+                    attach_svg_blip(slide, wc_pic, wc_vec)
+            else:
+                wc = ext_kit / "watercolor-top-300dpi.jpg"
+                if wc.exists():
+                    slide.shapes.add_picture(str(wc), Cm(0), Cm(0), width=Cm(page_w), height=Cm(page_h * 0.285))
         banner_h_cm = (page_w * (248.0 / 2400.0)) if bottom_banner else 0.0
         if watermark:
-            wm_p = resolve_raster_image("/_extensions/kit-poster/assets/kit/kit-watermark-bird.svg", input_path.parent, repo_root, tmp_dir)
+            wm_p, wm_svg = resolve_image_asset("/_extensions/kit-poster/assets/kit/kit-watermark-bird.svg", input_path.parent, repo_root, tmp_dir, fallback_ppi=140)
             if wm_p:
                 wm_w = page_w * 0.54
                 with Image.open(wm_p) as im:
                     wm_h = wm_w * (im.size[1] / im.size[0])
                 dy = -(banner_h_cm * 0.75 if bottom_banner else 4.0 * s)
-                slide.shapes.add_picture(str(wm_p), Cm((page_w - wm_w) / 2), Cm((page_h - wm_h) / 2 + dy), width=Cm(wm_w), height=Cm(wm_h))
+                wm_pic = slide.shapes.add_picture(str(wm_p), Cm((page_w - wm_w) / 2), Cm((page_h - wm_h) / 2 + dy), width=Cm(wm_w), height=Cm(wm_h))
+                attach_svg_blip(slide, wm_pic, wm_svg)
 
         # Signature 5.5mm Dual-Color Top Edge Trim (82% primary + 18% accent + 2pt bottom ink line)
         trim_h = 0.55 * s
@@ -860,8 +923,8 @@ def build_pptx(
             left_logo_raw = "kit-bird"
         if "ntnu-logo.svg" in right_logo_raw:
             right_logo_raw = "ntnu-red"
-        left_logo = resolve_raster_image(left_logo_raw, input_path.parent, repo_root, tmp_dir)
-        right_logo = resolve_raster_image(right_logo_raw, input_path.parent, repo_root, tmp_dir)
+        left_logo, left_logo_svg = resolve_image_asset(left_logo_raw, input_path.parent, repo_root, tmp_dir)
+        right_logo, right_logo_svg = resolve_image_asset(right_logo_raw, input_path.parent, repo_root, tmp_dir)
 
         has_logo = bool(left_logo or right_logo)
         title_x = margin + (slot_w + 0.8 * s if has_logo else 0.0)
@@ -873,9 +936,9 @@ def build_pptx(
         tier1_h = max(4.8 * s, title_h + 0.30 * s)
 
         if left_logo:
-            add_circle_badge(slide, left_logo, margin, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s)
+            add_circle_badge(slide, left_logo, margin, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s, svg_path=left_logo_svg)
         if right_logo:
-            add_circle_badge(slide, right_logo, page_w - margin - diam_cm, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s)
+            add_circle_badge(slide, right_logo, page_w - margin - diam_cm, y_cursor + (tier1_h - diam_cm) / 2, diam_cm, pal, s, svg_path=right_logo_svg)
 
         tb_t = slide.shapes.add_textbox(Cm(title_x), Cm(y_cursor), Cm(title_w), Cm(tier1_h))
         tf_t = tb_t.text_frame
@@ -1038,9 +1101,10 @@ def build_pptx(
         foot_h = (qbox + 0.45 * s) if qr_url else 2.6 * s
 
         if bottom_banner:
-            kid_p = resolve_raster_image("/_extensions/kit-poster/assets/kit/kit-children-banner-compact.svg", input_path.parent, repo_root, tmp_dir)
+            kid_p, kid_svg = resolve_image_asset("/_extensions/kit-poster/assets/kit/kit-children-banner-compact.svg", input_path.parent, repo_root, tmp_dir, fallback_ppi=120)
             if kid_p:
-                slide.shapes.add_picture(str(kid_p), Cm(0), Cm(page_h - banner_h_cm), width=Cm(page_w), height=Cm(banner_h_cm))
+                kid_pic = slide.shapes.add_picture(str(kid_p), Cm(0), Cm(page_h - banner_h_cm), width=Cm(page_w), height=Cm(banner_h_cm))
+                attach_svg_blip(slide, kid_pic, kid_svg)
             foot_y = page_h - 5.1 * s - foot_h
             conf_max_w = 23.2 * s
             col_bottom = page_h - 11.0 * s
@@ -1293,7 +1357,7 @@ def build_pptx(
 
             elif btype == "figure":
                 inner_w = col_w - 2 * pad_x
-                img_p = resolve_raster_image(blk["path"], input_path.parent, repo_root, tmp_dir)
+                img_p, img_svg = resolve_image_asset(blk["path"], input_path.parent, repo_root, tmp_dir)
                 if img_p:
                     fig_cap = (15.8 if n_cols == 2 else 17.8) * s
                     with Image.open(img_p) as im:
@@ -1302,7 +1366,7 @@ def build_pptx(
                     fig_h = (12.0 if n_cols == 2 else 14.0) * s
                 iy, card_h, note_h = begin_card(x, cur_y, blk["title"], fig_h, blk["note"])
                 if img_p:
-                    add_picture_fit(slide, img_p, x + pad_x, iy, inner_w, fig_h, align_x="center")
+                    add_picture_fit(slide, img_p, x + pad_x, iy, inner_w, fig_h, align_x="center", svg_path=img_svg)
                 draw_card_note(x, iy + fig_h + 0.18 * s, blk["note"], note_h)
                 cur_y += card_h + (0.80 if is_zh else 0.56) * s
 
