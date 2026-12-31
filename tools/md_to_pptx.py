@@ -1160,8 +1160,6 @@ def build_pptx(
             return margin + idx * (col_w + col_sep)
 
         def col_start_y(idx: int) -> float:
-            if n_cols == 3:
-                return col3_top if idx == 2 else col12_top
             return max(col12_top, col3_top)
 
         cur_y = col_start_y(0)
